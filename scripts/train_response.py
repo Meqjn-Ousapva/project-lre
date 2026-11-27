@@ -61,10 +61,11 @@ def evaluate(X, y, lam, target):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--lam", type=float, default=1.0)
+    ap.add_argument("--src", default=SRC)
     ap.add_argument("--save", default=os.path.join(HERE, "..", "models", "response.json"))
     args = ap.parse_args()
 
-    rows = list(csv.DictReader(open(SRC, encoding="utf-8-sig")))
+    rows = list(csv.DictReader(open(args.src, encoding="utf-8-sig")))
     X = np.array([features(r["子段"]) for r in rows])
     y1 = np.array([float(r["r_语"]) for r in rows])
     y2 = np.array([float(r["r_动"]) for r in rows])
@@ -77,13 +78,13 @@ def main():
     W2 = ridge(X, y2.reshape(-1, 1), args.lam).ravel()
 
     model = {
-        "version": "1.0",
+        "version": "1.1",
         "features": FEATURE_NAMES,
         "w_语": [round(float(v), 6) for v in W1],
         "b_语": 0.0,
         "w_动": [round(float(v), 6) for v in W2],
         "b_动": 0.0,
-        "meta": {"n": len(rows), "lam": args.lam, "source": "response_1000.csv"},
+        "meta": {"n": len(rows), "lam": args.lam, "source": os.path.basename(args.src)},
     }
     os.makedirs(os.path.dirname(args.save) or ".", exist_ok=True)
     with open(args.save, "w", encoding="utf-8") as f:
