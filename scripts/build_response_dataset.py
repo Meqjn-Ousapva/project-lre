@@ -1,11 +1,16 @@
-"""用修法 B 修正 r_语：祈使句不再依赖 Q1，改由 Q2 决定。
+"""从采样分布重建训练集，C 档权重可调。
+
+默认 C → −0.5（弱负），而不是 −1：单句的「他在讲自己的事」不必然等于「他在还债」。
 
 规则：
-  若 Q1 有分歧（熵 > 0）且 Q2 多数为 A（要求做事），则 r_语 = +0.5
-  其余情况保留 Q1 的期望值
+  r_语 = (A·1.0 + B·0.5 + C·c_weight) / n
+  若 Q1 有分歧（熵 > 0）且 Q2 多数为 A（要求做事）→ 强制 0.5
 
-输出 data/response_1000.csv，列：#、书、子段、r_语、r_动、语_H、动_H、修正
+用法：
+  python scripts/build_response_dataset.py                 # C = -0.5
+  python scripts/build_response_dataset.py --c-weight -1   # 旧口径
 """
+import argparse
 import csv
 import os
 
@@ -16,10 +21,16 @@ OUT = os.path.join(DATA, "response_1000.csv")
 
 # end main
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--c-weight", type=float, default=-0.5)
+    args = ap.parse_args()
+
     rows = list(csv.DictReader(open(SRC, encoding="utf-8-sig")))
     out, fixed = [], 0
     for r in rows:
-        e = float(r["语_E"])
+        a, b, c = int(r["语_A"]), int(r["语_B"]), int(r["语_C"])
+        n = a + b + c
+        e = (a * 1.0 + b * 0.5 + c * args.c_weight) / n if n else 0.0
         h = float(r["语_H"])
         q2a = int(r["动_A"])
         corrected = False
@@ -43,12 +54,11 @@ def main():
         w.writerows(out)
     # end with
 
-    pos = sum(1 for r in out if r["r_语"] > 0.25)
-    neg = sum(1 for r in out if r["r_语"] < -0.25)
+    pos = sum(1 for r in out if r["r_语"] > 0.15)
+    neg = sum(1 for r in out if r["r_语"] < -0.15)
     mid = len(out) - pos - neg
-    print(f"共 {len(out)} 条，修正 {fixed} 条")
+    print(f"C 权重 {args.c_weight}，修正 {fixed} 条")
     print(f"r_语 正 {pos} / 负 {neg} / 中 {mid}")
-    print(f"r_动 非零 {sum(1 for r in out if abs(r['r_动']) > 0.01)}")
     print(f"→ {OUT}")
 
 
