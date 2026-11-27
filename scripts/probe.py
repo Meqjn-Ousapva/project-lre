@@ -14,7 +14,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 ANS = re.compile(r"^(是|对|嗯|好|不|没错|明白|当然|行|可以|哦|喔|谢|嘛)")
 Q = re.compile(r"[？?]|(吗|呢|什么|怎么|多少|谁|哪|是否|吧)$")
-IMP = re.compile(r"^(把|别|去|快|不要|请|给我|站|走|来|听着|看|叫|放下|向左)")
+IMP = re.compile(r"^(把|别|不要|不许|不准|请|给我|去|快|站住|站好|走开|听着|放下|"
+                 r"向左|向右|向前|向后)")
 DATA = os.path.join(os.path.dirname(__file__), "..", "data")
 
 

@@ -85,7 +85,8 @@ def _model():
         import os
         os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
         from fastembed import TextEmbedding
-        _MODEL = TextEmbedding("BAAI/bge-small-zh-v1.5")
+        cache = os.path.join(os.path.dirname(__file__), "..", ".cache")
+        _MODEL = TextEmbedding("BAAI/bge-small-zh-v1.5", cache_dir=cache)
     return _MODEL
 
 
@@ -119,6 +120,21 @@ def _split_sentence(sent: str) -> tuple[list[str], list[str]]:
 
     clauses = [_restore(c) for c in clauses]
 
+    # 闭合引号后还有正文 → 在那里切开，让引语和叙述框各自成段
+    split_c, split_p = [], []
+    for c, p in zip(clauses, puns):
+        while True:
+            m = re.search(r"[」』”](?=\S)", c)
+            if not m:
+                split_c.append(c)
+                split_p.append(p)
+                break
+            cut = m.end()
+            split_c.append(c[:cut])
+            split_p.append("")
+            c = c[cut:]
+    clauses, puns = split_c, split_p
+
     # 引出语 + 引语合并
     i = 0
     while i < len(clauses) - 1:
@@ -129,12 +145,13 @@ def _split_sentence(sent: str) -> tuple[list[str], list[str]]:
             continue
         i += 1
 
-    # 句内合并：|e| ≤ eps 且边界是弱标点
+    # 句内合并：|e| ≤ eps 且边界是弱标点；引语刚结束不合并
     i = 0
     while i < len(clauses) and len(clauses) > 1:
         boundary = puns[i] if i < len(puns) else ""
         weak = boundary not in ("。", "！", "？")
-        if not weak or abs(guess_e(clauses[i], boundary)) > E_EPS:
+        closed_quote = clauses[i].rstrip().endswith(tuple(CLOSE_QUOTES))
+        if not weak or closed_quote or abs(guess_e(clauses[i], boundary)) > E_EPS:
             i += 1
             continue
         direction = None
@@ -158,11 +175,21 @@ def _split_sentence(sent: str) -> tuple[list[str], list[str]]:
 
 
 def coarse_split(text: str) -> tuple[list[str], list[str]]:
-    """先按句末标点切句，再在每句内粗切合并。返回 (子句, 边界标点)。"""
+    """先按句末标点切句（引号内的标点不切），再在每句内粗切合并。"""
+    quotes: list[str] = []
+
+    def _stash(m: re.Match) -> str:
+        quotes.append(m.group(0))
+        return f"\x00{len(quotes) - 1}\x00"
+
+    def _restore(c: str) -> str:
+        return re.sub(r"\x00(\d+)\x00", lambda m: quotes[int(m.group(1))], c)
+
+    protected = QUOTE_RE.sub(_stash, text)
+    sentences = [_restore(s) for s in re.split(r"(?<=[。！？])", protected) if s.strip()]
+
     clauses, puns = [], []
-    for sent in re.split(r"(?<=[。！？])", text):
-        if not sent.strip():
-            continue
+    for sent in sentences:
         c, p = _split_sentence(sent)
         clauses += c
         puns += p

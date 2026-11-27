@@ -27,6 +27,7 @@ from collections import Counter
 
 DATA = os.path.join(os.path.dirname(__file__), "..", "data")
 REPORT = os.path.join(os.path.dirname(__file__), "..", "reports")
+CACHE_DIR = os.path.join(os.path.dirname(__file__), "..", ".cache")
 CSVS = ("expect-aligned-50a.csv", "expect-aligned-50b.csv")
 
 LEVELS = (-1.0, -0.5, 0.0, 0.5, 1.0)
@@ -38,21 +39,23 @@ LAM = 0.5
 
 ANS = re.compile(r"^(是|对|嗯|好|不|没错|明白|当然|行|可以|哦|喔|谢|嘛)")
 Q = re.compile(r"[？?]|(吗|呢|什么|怎么|多少|谁|哪|是否|吧)$")
-IMP = re.compile(r"^(把|别|去|快|不要|请|给我|站|走|来|听着|看|叫|放下|向左)")
+IMP = re.compile(r"^(把|别|不要|不许|不准|请|给我|去|快|站住|站好|走开|听着|放下|"
+                 r"向左|向右|向前|向后)")
+QUOTE = re.compile(r"[「」『』“”\"]")
 
 
 # end load
-def load():
+def load(names=None):
     rows = []
-    for name in CSVS:
-        path = os.path.join(DATA, name)
+    for name in (names or CSVS):
+        path = name if os.path.isabs(name) else os.path.join(DATA, name)
         with open(path, encoding="utf-8-sig") as f:
             for r in csv.DictReader(f):
                 rows.append({
                     "book": r["书"],
                     "idx": r["#"],
                     "text": r["子句"],
-                    "prev": r["前"],
+                    "prev": r.get("前", ""),
                     "e": float(r["e_语"]),
                 })
             # end for
@@ -64,11 +67,17 @@ def load():
 
 # end surface_features
 def surface_features(s, prev):
-    return [1.0 if Q.search(s) else 0.0, 1.0 if ANS.match(s) else 0.0,
+    """表面特征。引号 = 「这句是人说的话」，是 N 的最强排除项。"""
+    q = 1.0 if Q.search(s) else 0.0
+    quote = 1.0 if QUOTE.search(s) else 0.0
+    return [q, 1.0 if ANS.match(s) else 0.0,
             1.0 if IMP.match(s) else 0.0, min(len(s), 30) / 30.0,
             1.0 if "你" in s else 0.0,
             1.0 if prev and Q.search(prev) else 0.0,
-            1.0 if prev and Q.search(prev) and not Q.search(s) else 0.0]
+            1.0 if prev and Q.search(prev) and not Q.search(s) else 0.0,
+            quote,
+            quote * q,
+            quote * (1.0 - q)]
 # end def
 
 
@@ -81,7 +90,7 @@ def embed(texts):
     # end try
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
     try:
-        model = TextEmbedding("BAAI/bge-small-zh-v1.5")
+        model = TextEmbedding("BAAI/bge-small-zh-v1.5", cache_dir=CACHE_DIR)
         E = np.array(list(model.embed(texts)))
     except Exception as exc:  # 模型下载失败 / 离线
         return None, f"bge 不可用：{type(exc).__name__}"
@@ -104,8 +113,16 @@ def bucket3(e):
 
 
 # end ridge
-def ridge(X, Y):
-    return np.linalg.solve(X.T @ X + LAM * np.eye(X.shape[1]), X.T @ Y)
+def ridge(X, Y, w=None):
+    if w is None:
+        A = X.T @ X
+        b = X.T @ Y
+    else:
+        Xw = X * w[:, None]
+        A = Xw.T @ X
+        b = Xw.T @ Y
+    # end if
+    return np.linalg.solve(A + LAM * np.eye(X.shape[1]), b)
 # end def
 
 
@@ -118,7 +135,7 @@ def softmax(Z):
 
 
 # end oof
-def oof(X, target, n_out, kind):
+def oof(X, target, n_out, kind, w=None):
     """5 折 out-of-fold 预测，返回连续分数（n, n_out）。"""
     n = len(X)
     rng = np.random.default_rng(SEED)
@@ -127,7 +144,7 @@ def oof(X, target, n_out, kind):
     for k in range(N_FOLD):
         te = folds[k]
         tr = np.concatenate([folds[j] for j in range(N_FOLD) if j != k])
-        W = ridge(X[tr], target[tr])
+        W = ridge(X[tr], target[tr], w[tr] if w is not None else None)
         Z = X[te] @ W
         out[te] = Z if kind == "linear" else softmax(Z)
     # end for
@@ -136,8 +153,8 @@ def oof(X, target, n_out, kind):
 
 
 # end build_matrix
-def build_matrix(rows, use_embed):
-    """表面特征 + 可选 bge 嵌入。返回 (X, 特征说明)。"""
+def build_matrix(rows, use_embed, pair=False):
+    """表面特征 + 可选 bge 嵌入；pair=True 时把 prev 也编码进来。"""
     F = np.array([surface_features(r["text"], r["prev"]) for r in rows]) * 2.0
     if not use_embed:
         return F, "surface"
@@ -146,17 +163,34 @@ def build_matrix(rows, use_embed):
     if E is None:
         return F, f"surface（{tag}）"
     # end if
-    return np.hstack([E, F]), tag
+    if not pair:
+        return np.hstack([E, F]), tag
+    # end if
+    Ep, _ = embed([r["prev"] or "。" for r in rows])
+    if Ep is None:
+        return np.hstack([E, F]), tag
+    # end if
+    sim = (E * Ep).sum(axis=1, keepdims=True)
+    return np.hstack([E, Ep, sim, F]), f"{tag} + prev 嵌入 + 相似度"
+# end def
+
+
+# end sample_weights
+def sample_weights(e_true):
+    """按 A/N/R 反频率加权，把少数类（R）抬起来。"""
+    cnt = Counter(bucket3(v) for v in e_true)
+    n = len(e_true)
+    return np.array([n / (len(cnt) * cnt[bucket3(v)]) for v in e_true])
 # end def
 
 
 # end predict
-def predict(rows, X):
+def predict(rows, X, w=None):
     """两条路径的 out-of-fold 预测。"""
     e_true = np.array([r["e"] for r in rows])
-    p_reg = oof(X, e_true.reshape(-1, 1), 1, "linear").ravel()
+    p_reg = oof(X, e_true.reshape(-1, 1), 1, "linear", w).ravel()
     y3 = np.array([[1.0 if bucket3(v) == c else 0.0 for c in CLASS3] for v in e_true])
-    P = oof(X, y3, 3, "multi")
+    P = oof(X, y3, 3, "multi", w)
     return {"ridge": p_reg, "prob": P[:, 2] - P[:, 0]}, e_true
 # end def
 
@@ -232,21 +266,27 @@ def band_table(rows, pred, qt, idx):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--surface", action="store_true", help="强制只用表面特征")
+    ap.add_argument("--balanced", action="store_true", help="按 A/N/R 反频率加权")
+    ap.add_argument("--pair", action="store_true", help="把 prev 嵌入并入特征")
     ap.add_argument("--main-path", default="prob", choices=("prob", "ridge"))
+    ap.add_argument("--src", default=None, help="CSV 文件名，逗号分隔；默认同口径 100 条")
+    ap.add_argument("--out", default=None, help="报告输出目录，默认 reports/")
     args = ap.parse_args()
 
-    rows = load()
-    os.makedirs(REPORT, exist_ok=True)
+    rows = load(args.src.split(",") if args.src else None)
+    out_dir = args.out or REPORT
+    os.makedirs(out_dir, exist_ok=True)
     e_true = np.array([r["e"] for r in rows])
 
-    X, tag = build_matrix(rows, use_embed=not args.surface)
-    preds, _ = predict(rows, X)
+    X, tag = build_matrix(rows, use_embed=not args.surface, pair=args.pair)
+    w = sample_weights(e_true) if args.balanced else None
+    preds, _ = predict(rows, X, w)
     scores = {k: score(e_true, v) for k, v in preds.items()}
 
     scores_surf = None
     Xs, _ = build_matrix(rows, use_embed=False)
     if Xs.shape != X.shape:
-        ps, _ = predict(rows, Xs)
+        ps, _ = predict(rows, Xs, w)
         scores_surf = {k: score(e_true, v) for k, v in ps.items()}
     # end if
 
@@ -344,11 +384,11 @@ def main():
     L.append("\n".join(notes))
 
     md = "\n".join(L) + "\n"
-    with open(os.path.join(REPORT, "quant_report.md"), "w", encoding="utf-8") as f:
+    with open(os.path.join(out_dir, "quant_report.md"), "w", encoding="utf-8") as f:
         f.write(md)
     # end with
 
-    with open(os.path.join(REPORT, "boundary_samples.csv"), "w", encoding="utf-8-sig", newline="") as f:
+    with open(os.path.join(out_dir, "boundary_samples.csv"), "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["分级", "严重度", "#", "书", "子句", "前", "真值", "预测"])
         for i in sorted(idx, key=lambda i: -abs(pred[i] - qt[i])):
@@ -358,7 +398,7 @@ def main():
         # end for
     # end with
 
-    with open(os.path.join(REPORT, "preds.csv"), "w", encoding="utf-8-sig", newline="") as f:
+    with open(os.path.join(out_dir, "preds.csv"), "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["#", "书", "子句", "真值", "ridge", "prob"])
         for i, r in enumerate(rows):
