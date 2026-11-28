@@ -41,7 +41,7 @@ FEATURE_NAMES = [
 
 # end features
 def features(s):
-    """10 维表面特征。训练和推理必须用同一个函数。"""
+    """11 维表面特征。训练和推理必须用同一个函数。"""
     q = "？" in s or "?" in s
     quote = any(ch in s for ch in "「」『』“”\"")
     exclaim = s.endswith(("！", "!"))

@@ -39,17 +39,28 @@ def score(model, text, endpoint=None):
 # end def
 
 
-# end score_batch
-def score_batch(model, texts, endpoint=None):
+# end analyze_batch
+def analyze_batch(model, texts, endpoint=None):
+    """返回 [{'r_语': float, 'r_动': float}]，都截断到 [0, 1]。"""
     E = normalize(embed(texts, endpoint))
     out = []
     for v, t in zip(E, texts):
         f = features(t)
-        r = sum(w * x for w, x in zip(model["w_emb"], v)) + \
-            sum(w * x for w, x in zip(model["w_surf"], f))
-        out.append(round(max(0.0, min(1.0, r)), 4))
+        r1 = sum(w * x for w, x in zip(model["w_emb"], v)) + \
+             sum(w * x for w, x in zip(model["w_surf"], f))
+        r2 = sum(w * x for w, x in zip(model["w_emb_动"], v)) + \
+             sum(w * x for w, x in zip(model["w_surf_动"], f))
+        out.append({"r_语": round(max(0.0, min(1.0, r1)), 4),
+                    "r_动": round(max(0.0, min(1.0, r2)), 4)})
     # end for
     return out
+# end def
+
+
+# end score_batch
+def score_batch(model, texts, endpoint=None):
+    """只返回 r_语 列表。"""
+    return [x["r_语"] for x in analyze_batch(model, texts, endpoint)]
 # end def
 
 
@@ -58,4 +69,12 @@ def label(model, text, endpoint=None):
     """返回 'open' 或 'neutral'。"""
     th = model.get("threshold", 0.4)
     return "open" if score(model, text, endpoint) >= th else "neutral"
+# end def
+
+
+# end label_action
+def label_action(model, text, endpoint=None):
+    """返回 'act'（说话人要做）或 'none'。"""
+    th = model.get("threshold_动", 0.2)
+    return "act" if analyze_batch(model, [text], endpoint)[0]["r_动"] >= th else "none"
 # end def
