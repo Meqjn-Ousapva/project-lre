@@ -51,7 +51,7 @@ def analyze_batch(model, texts, endpoint=None):
         r2 = sum(w * x for w, x in zip(model["w_emb_动"], v)) + \
              sum(w * x for w, x in zip(model["w_surf_动"], f))
         out.append({"r_语": round(max(0.0, min(1.0, r1)), 4),
-                    "r_动": round(max(0.0, min(1.0, r2)), 4)})
+                    "r_动": round(max(-1.0, min(1.0, r2)), 4)})
     # end for
     return out
 # end def
